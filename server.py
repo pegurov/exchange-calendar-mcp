@@ -548,6 +548,12 @@ def update_event(
     account = get_account()
     item = account.calendar.get(id=event_id, changekey=change_key)
 
+    # If this is an occurrence of a recurring series, switch to the master and refresh
+    if getattr(item, "type", None) in ("Occurrence", "Exception"):
+        master = item.recurring_master()
+        master.refresh()
+        item = master
+
     update_fields = []
     if subject:
         item.subject = subject
@@ -569,6 +575,20 @@ def update_event(
             recurrence_pattern, recurrence_interval, recurrence_weekdays,
             recurrence_end_date, recurrence_count, item.start,
         )
+        update_fields.append("recurrence")
+    elif recurrence_end_date or recurrence_count > 0:
+        if item.recurrence is None:
+            raise ValueError("Event is not recurring; cannot set recurrence range without pattern")
+        new_kwargs = {
+            "pattern": item.recurrence.pattern,
+            "start": item.recurrence.boundary.start,
+        }
+        if recurrence_end_date:
+            ed = datetime.strptime(recurrence_end_date, "%Y-%m-%d").date()
+            new_kwargs["end"] = EWSDate(ed.year, ed.month, ed.day)
+        else:
+            new_kwargs["number"] = recurrence_count
+        item.recurrence = Recurrence(**new_kwargs)
         update_fields.append("recurrence")
 
     if not update_fields:
