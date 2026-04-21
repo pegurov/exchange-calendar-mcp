@@ -528,8 +528,16 @@ def update_event(
     recurrence_weekdays: list[str] = [],
     recurrence_end_date: str = "",
     recurrence_count: int = 0,
+    scope: str = "auto",
 ) -> dict:
     """Update an existing calendar event. Only provided fields will be changed.
+
+    For recurring events the id returned by list_events / search_events typically
+    refers to a single occurrence. By default this tool edits that occurrence
+    only (it becomes an Exception); the master series is left intact. To change
+    the whole series — its time, subject, or recurrence range — pass
+    scope='series', or simply pass any recurrence_* parameter (which forces
+    series scope, since recurrence lives on the master).
 
     Args:
         event_id: Event ID from list_events.
@@ -544,12 +552,19 @@ def update_event(
         recurrence_weekdays: For weekly pattern — list of weekday names, e.g. ['Wednesday'].
         recurrence_end_date: Last date of the series as 'YYYY-MM-DD'.
         recurrence_count: Alternative to end_date — number of occurrences.
+        scope: 'auto' (default) — series for recurrence_* changes, occurrence otherwise;
+               'occurrence' — only this instance (becomes Exception);
+               'series' — the whole master series (all future occurrences).
     """
     account = get_account()
     item = account.calendar.get(id=event_id, changekey=change_key)
 
-    # If this is an occurrence of a recurring series, switch to the master and refresh
-    if getattr(item, "type", None) in ("Occurrence", "Exception"):
+    if scope not in ("auto", "occurrence", "series"):
+        raise ValueError(f"Invalid scope: {scope!r}. Use 'auto', 'occurrence', or 'series'.")
+    changing_recurrence = bool(recurrence_pattern) or bool(recurrence_end_date) or recurrence_count > 0
+    effective_scope = "series" if (scope == "series" or (scope == "auto" and changing_recurrence)) else "occurrence"
+
+    if effective_scope == "series" and getattr(item, "type", None) in ("Occurrence", "Exception"):
         master = item.recurring_master()
         master.refresh()
         item = master
