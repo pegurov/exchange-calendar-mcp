@@ -233,19 +233,64 @@ def check_availability(emails: list[str], date: str, days: int = 1) -> dict:
     ]
 
     result = {}
-    infos = account.protocol.get_free_busy_info(
-        accounts=accounts, start=start, end=end,
-    )
-    for email, info in zip(emails, infos):
-        events = []
-        if hasattr(info, "calendar_events"):
-            for ev in (info.calendar_events or []):
-                events.append({
-                    "start": str(to_local(ev.start)),
-                    "end": str(to_local(ev.end)),
-                    "status": ev.busy_type,
-                })
-        result[email] = events
+
+    # Try to read each calendar directly — if we have delegate/reviewer
+    # permissions this gives us subject + location. Fallback to freebusy-only
+    # for mailboxes where we don't have access.
+    freebusy_fallback = []
+    for email in emails:
+        try:
+            other = Account(
+                primary_smtp_address=email,
+                config=account.protocol.config,
+                autodiscover=False,
+                access_type=DELEGATE,
+            )
+            events = []
+            qs = other.calendar.view(start=start, end=end).only(
+                "start", "end", "subject", "location",
+                "legacy_free_busy_status", "is_recurring",
+            )
+            for item in qs:
+                subj = item.subject
+                if isinstance(subj, list):
+                    subj = subj[0] if subj else None
+                loc = item.location
+                if isinstance(loc, list):
+                    loc = loc[0] if loc else None
+                ev = {
+                    "start": str(to_local(item.start)),
+                    "end": str(to_local(item.end)),
+                    "status": item.legacy_free_busy_status or "Busy",
+                }
+                if subj:
+                    ev["subject"] = subj
+                if loc:
+                    ev["location"] = loc
+                if item.is_recurring is not None:
+                    ev["is_recurring"] = item.is_recurring
+                events.append(ev)
+            result[email] = events
+        except Exception:
+            freebusy_fallback.append(email)
+
+    if freebusy_fallback:
+        fb_accounts = [
+            (Email(email_address=e), "Required", False) for e in freebusy_fallback
+        ]
+        infos = account.protocol.get_free_busy_info(
+            accounts=fb_accounts, start=start, end=end,
+        )
+        for email, info in zip(freebusy_fallback, infos):
+            events = []
+            if hasattr(info, "calendar_events"):
+                for ev in (info.calendar_events or []):
+                    events.append({
+                        "start": str(to_local(ev.start)),
+                        "end": str(to_local(ev.end)),
+                        "status": ev.busy_type,
+                    })
+            result[email] = events
 
     return result
 
